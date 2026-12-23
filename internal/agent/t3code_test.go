@@ -341,6 +341,8 @@ func TestT3CodeEfforts(t *testing.T) {
 func TestT3CodeKeepsTheUsersSettings(t *testing.T) {
 	home := syncHome(t)
 	t.Setenv("T3CODE_HOME", "")
+	// The inline settings must follow the gateway's configured port too.
+	t.Setenv("MAGPIE_ADDR", "127.0.0.1:3591")
 	path := filepath.Join(home, ".t3", "userdata", "settings.json")
 	a := t3code(home)
 	os.MkdirAll(filepath.Dir(path), 0o755)
@@ -420,7 +422,7 @@ func TestT3CodeKeepsTheUsersSettings(t *testing.T) {
 	if got.Config.AutoCompactWindow != "300000" || !strings.HasPrefix(got.Config.LaunchArgs, "--verbose --settings ") {
 		t.Errorf("the user's config not kept: %+v", got.Config)
 	}
-	if env, _ := t3SettingsOf(got.Config.LaunchArgs).inline["env"].(map[string]any); env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:3425" {
+	if env, _ := t3SettingsOf(got.Config.LaunchArgs).inline["env"].(map[string]any); env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:3591" {
 		t.Errorf("magpie's --settings not beside the user's args: %q", got.Config.LaunchArgs)
 	}
 	envs := map[string]string{}

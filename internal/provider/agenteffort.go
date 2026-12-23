@@ -32,19 +32,25 @@ func SetAgentEffort(agent, level string) error {
 	if level != "" && !slices.Contains(MemberEfforts, level) {
 		return fmt.Errorf("%q is not a reasoning effort: one of %s", level, strings.Join(MemberEfforts, ", "))
 	}
-	s := settings.Load()
-	if s.AgentEfforts[agent] == level {
-		return nil
-	}
-	if level == "" {
-		delete(s.AgentEfforts, agent)
-	} else {
+	// Merge the effort with other edits from the agent's settings panel.
+	err := settings.Edit(func(s *settings.Settings) error {
+		if s.AgentEfforts[agent] == level {
+			return errUnchanged
+		}
+		if level == "" {
+			delete(s.AgentEfforts, agent)
+			return nil
+		}
 		if s.AgentEfforts == nil {
 			s.AgentEfforts = map[string]string{}
 		}
 		s.AgentEfforts[agent] = level
+		return nil
+	})
+	if err == errUnchanged {
+		return nil
 	}
-	if err := settings.Save(s); err != nil {
+	if err != nil {
 		return err
 	}
 	Changed() // a held settings read sees it

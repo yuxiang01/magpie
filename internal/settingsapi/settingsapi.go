@@ -139,17 +139,11 @@ func Body(cur settings.Settings, key string, value json.RawMessage) ([]byte, err
 // tray menu and alerts). web is a page served to a browser, whose fonts are
 // another computer's and never saved.
 func Apply(body []byte, web bool) (in, cur settings.Settings, err error) {
-	// Unreadable settings are never carried as the defaults (an empty
-	// allow list, every address let in): Save would refuse them too.
-	cur, err = settings.LoadChecked()
+	// Carry agent routes from the same snapshot this save replaces.
+	in, cur, err = settings.Update(func(current settings.Settings) (settings.Settings, error) {
+		return Merge(body, current, web)
+	})
 	if err != nil {
-		return in, cur, err
-	}
-	in, err = Merge(body, cur, web)
-	if err != nil {
-		return in, cur, err
-	}
-	if err := settings.Save(in); err != nil {
 		return in, cur, err
 	}
 	// whether agents are told every model takes images follows Vision
@@ -601,6 +595,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CodexOpen = cur.CodexOpen // set on its own (codex-open)
 	in.DesktopSubagentModel = cur.DesktopSubagentModel
 	in.AgySubagentModel = cur.AgySubagentModel // and Antigravity CLI's, in its row
+	// The agy row owns the T3 switch and model. Keep both on a Settings save.
+	in.AgyT3Sync, in.AgyT3Model = cur.AgyT3Sync, cur.AgyT3Model
 	in.DesktopGateway = cur.DesktopGateway     // Desktop's address, set in its row
 	in.CodexServiceTier = cur.CodexServiceTier // codex-service-tier
 	in.CodexClient = cur.CodexClient           // codex-client

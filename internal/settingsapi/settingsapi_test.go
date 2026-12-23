@@ -26,6 +26,34 @@ func home(t *testing.T) {
 	t.Setenv("APPDATA", filepath.Join(root, "AppData", "Roaming"))
 }
 
+func TestApplyKeepsConcurrentAgyT3Disconnect(t *testing.T) {
+	home(t)
+	if err := provider.SetAgyT3(true, "relay/gemini"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := Body(settings.Load(), "theme", json.RawMessage(`"dark"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		<-start
+		done <- provider.SetAgyT3(false, "")
+	}()
+	close(start)
+	in, cur, err := Apply(body, false)
+	if disconnectErr := <-done; disconnectErr != nil || err != nil {
+		t.Fatalf("disconnect: %v, apply: %v", disconnectErr, err)
+	}
+	if in.AgyT3Sync != cur.AgyT3Sync || in.AgyT3Model != cur.AgyT3Model {
+		t.Fatal("apply changed the route it read")
+	}
+	if got := settings.Load(); got.Theme != "dark" || got.AgyT3Sync || got.AgyT3Model != "" {
+		t.Fatalf("concurrent save left theme %q, sync %v, model %q", got.Theme, got.AgyT3Sync, got.AgyT3Model)
+	}
+}
+
 // sample is a value of t that isn't was, as JSON carries it.
 func sample(t reflect.Type, key string, was reflect.Value) reflect.Value {
 	v := reflect.New(t).Elem()

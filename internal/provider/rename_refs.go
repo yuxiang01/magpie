@@ -229,7 +229,8 @@ func mapJobModels(s *settings.Settings, move func(string) string) bool {
 		&s.Vision, &s.Translate, &s.ImageGen, &s.VideoGen, &s.SpeechToText, &s.TextToSpeech, &s.RedactRouteTo,
 		&s.CodexTitles, &s.CodexDescriptions, &s.CodexPredictions, &s.CodexSuggestions,
 		&s.CodexAutoReview, &s.CodexImages, &s.CodexSubagentModel, &s.CodexCompactModel,
-		&s.AgySubagentModel, &s.DesktopSubagentModel, &s.DshCompactModel,
+		// Keep T3's route in step with provider and local model renames.
+		&s.AgySubagentModel, &s.AgyT3Model, &s.DesktopSubagentModel, &s.DshCompactModel,
 		&s.GroupDraft,
 	} {
 		if n := move(*p); n != *p {

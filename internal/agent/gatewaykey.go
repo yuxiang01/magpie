@@ -188,6 +188,14 @@ func hereKey() string { return keyAt(gateway.URL()) }
 // agentKey is agentKeyAt for the gateway's own address, as hereKey.
 func agentKey(agent string) string { return agentKeyAt(agent, gateway.URL()) }
 
+// A shared key can't carry T3's name, so its Gemini endpoint does.
+func t3AgyBaseURL(gw string) string {
+	if namedKey(agentKeyAt(gateway.T3AgyKey, gw), gateway.T3AgyKey) {
+		return strings.TrimRight(gw, "/")
+	}
+	return gateway.AgentURL(gw, gateway.T3AgyKey)
+}
+
 // ourKey says k is a key magpie gives an agent: gateway.Token, the LAN
 // sharing key one that reaches the gateway from elsewhere is given, the
 // WSL key one in a WSL distro under NAT is, or the local key one on this

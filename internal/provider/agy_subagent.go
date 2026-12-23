@@ -37,12 +37,18 @@ func SetAgySubagentModel(id string) error {
 	if pid, model, ok := strings.Cut(id, "/"); id != "" && (!ok || pid == "" || model == "") {
 		return fmt.Errorf("Antigravity CLI's subagents can't be put on %q: pick one of magpie's models (provider/model)", id)
 	}
-	s := settings.Load()
-	if s.AgySubagentModel == id {
+	// A concurrent T3 disconnect must survive a subagent pick.
+	err := settings.Edit(func(s *settings.Settings) error {
+		if s.AgySubagentModel == id {
+			return errUnchanged
+		}
+		s.AgySubagentModel = id
+		return nil
+	})
+	if err == errUnchanged {
 		return nil
 	}
-	s.AgySubagentModel = id
-	if err := settings.Save(s); err != nil {
+	if err != nil {
 		return err
 	}
 	Changed()

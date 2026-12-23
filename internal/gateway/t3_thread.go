@@ -31,6 +31,17 @@ import (
 // runs as magpie's instance: TokenFor(T3Key).
 const T3Key = "t3code"
 
+// T3AgyKey tells T3's lead requests apart from standalone agy's subagents.
+const T3AgyKey = "t3code-agy"
+
+func t3AgyRequest(r *http.Request) bool {
+	if fromT3AgyPath(r) {
+		return true
+	}
+	id, ok := keyNamed(r)
+	return ok && id == T3AgyKey
+}
+
 // T3ThreadModel is the model magpie's Claude instance in T3 Code names
 // for Claude Code's tiers, its small fast model and its auto mode
 // classifier: the thread's own model, whatever it is (t3Leads).

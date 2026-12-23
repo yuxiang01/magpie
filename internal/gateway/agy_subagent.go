@@ -27,10 +27,40 @@ func agySubagentPick(r *http.Request, agent string, proto provider.Protocol, nam
 	if agent != "agy" || proto != provider.Gemini || !agyOwnModel(named) {
 		return nil
 	}
+	// T3 asks for its lead by bare name too. It has its own route.
+	if t3AgyRequest(r) {
+		return agyT3Pick(r, named)
+	}
 	to := provider.AgySubagentModel()
 	if to == "" || to == named || to == resolved {
 		return nil
 	}
+	return agyTargetPick(r, named, to)
+}
+
+func agyT3Pick(r *http.Request, named string) *SubagentPick {
+	if !provider.AgyT3Sync() {
+		return nil
+	}
+	to := provider.AgyT3Model()
+	slash := strings.LastIndexByte(to, '/')
+	if slash < 0 {
+		return nil
+	}
+	// Keep the full organization path. Unserved checks exact model and
+	// group ids in Served. Resolve alone accepts names we don't serve.
+	candidate := to[:slash+1] + strings.TrimPrefix(named, "models/")
+	if candidate != to && agyOwnModel(to[slash+1:]) {
+		if pick := agyTargetPick(r, named, candidate); pick.Moved() {
+			return pick
+		}
+	}
+	return agyTargetPick(r, named, to)
+}
+
+// Check both the sibling model and the configured target for availability
+// and key access. The last refusal says why the request stayed put.
+func agyTargetPick(r *http.Request, named, to string) *SubagentPick {
 	pick := &SubagentPick{Asked: named, To: to}
 	if _, off := idOff(to); off {
 		pick.Kept = "it is disabled in magpie"

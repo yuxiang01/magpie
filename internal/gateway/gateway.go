@@ -102,6 +102,10 @@ func agentOf(r *http.Request) string {
 		return id
 	}
 	if id, ok := keyNamed(r); ok && id != "" {
+		// T3 has its own route but shares agy's usage and effort.
+		if id == T3AgyKey {
+			return "agy"
+		}
 		if id == T3Key && fromClaudeCode(r.Header) {
 			// the Claude Code T3 Code runs as magpie's instance, given a
 			// key of its own only to be told apart (t3_thread.go): counted

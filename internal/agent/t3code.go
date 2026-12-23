@@ -149,13 +149,23 @@ func t3code(home string) *Agent {
 		detect:   func() bool { return isDir(base) || t3App(home) },
 		ListOnly: true,
 		Sync: func() error {
-			var wrote t3Window
-			if err := syncJSON(path, t3Instance, func() any {
-				v, w := t3MergedAt(home, path, gateway.URL())
-				wrote = w
-				return v
-			}); err != nil {
+			if err := syncAgyT3Gateway(path, gateway.URL); err != nil {
 				return err
+			}
+			// Re-read under the lock after agy's independent gateway update.
+			t3SettingsMu.Lock()
+			defer t3SettingsMu.Unlock()
+			raw, err := readT3Settings(path)
+			if err != nil {
+				return err
+			}
+			var wrote t3Window
+			if claudeOn() {
+				inst, w := t3MergedAt(home, path, gateway.URL())
+				if err := putT3Instance(path, raw, edit.KV{Path: t3Instance, Value: inst}); err != nil {
+					return err
+				}
+				wrote = w
 			}
 			t3WindowsKept(wrote)
 			return t3CodexSync(path, gateway.URL())
@@ -233,16 +243,23 @@ func t3code(home string) *Agent {
 				return ""
 			},
 			Set: func(v string) error {
+				// Keep this edit from overwriting a default just saved by agy.
+				t3SettingsMu.Lock()
+				defer t3SettingsMu.Unlock()
+				raw, err := readT3Settings(path)
+				if err != nil {
+					return err
+				}
 				if v == "" {
-					if err := edit.DelJSON(path, t3CodexInstance); err != nil {
+					if err := dropT3Instances(path, raw); err != nil {
 						return err
 					}
 					os.Remove(t3CodexCatalog(path))
 					forget(t3CodexOffered)
-					return edit.DelJSON(path, t3Instance)
+					return nil
 				}
 				inst, wrote := t3MergedAt(home, path, gateway.URL())
-				if err := edit.SetJSON(path, edit.KV{Path: t3Instance, Value: inst}); err != nil {
+				if err := putT3Instance(path, raw, edit.KV{Path: t3Instance, Value: inst}); err != nil {
 					return err
 				}
 				t3WindowsKept(wrote)
@@ -568,16 +585,46 @@ func t3CodexMerged(path, gw string) any {
 	return mergeTheirs(have, w, nil)
 }
 
+// Remove both gateway instances in a single settings write.
+func dropT3Instances(path string, raw []byte) error {
+	if !edit.HasJSON(path, t3Instance) && !edit.HasJSON(path, t3CodexInstance) {
+		return nil
+	}
+	out, err := edit.PatchJSON(raw, nil, []string{t3CodexInstance, t3Instance})
+	if err != nil {
+		return err
+	}
+	return writeT3Settings(path, out)
+}
+
+// Avoid notifying T3's file watcher when the instance already matches.
+func putT3Instance(path string, raw []byte, kv edit.KV) error {
+	if cur, ok := edit.GetJSON(path, kv.Path); ok && sameJSON(cur, kv.Value) {
+		return nil
+	}
+	out, err := edit.PatchJSON(raw, []edit.KV{kv}, nil)
+	if err != nil {
+		return err
+	}
+	return writeT3Settings(path, out)
+}
+
 // t3CodexPut writes magpie's Codex instance and its catalog into T3
 // Code's settings at path.
 func t3CodexPut(path, gw string) error {
 	if err := t3CodexCatalogPut(path); err != nil {
 		return err
 	}
-	if err := edit.SetJSON(path, edit.KV{Path: t3CodexInstance, Value: t3CodexMerged(path, gw)}); err != nil {
+	raw, err := readT3Settings(path)
+	if err != nil {
 		return err
 	}
-	stash(map[string]string{t3CodexOffered: "1"})
+	if err := putT3Instance(path, raw, edit.KV{Path: t3CodexInstance, Value: t3CodexMerged(path, gw)}); err != nil {
+		return err
+	}
+	if !t3Stashed(t3CodexOffered) {
+		stash(map[string]string{t3CodexOffered: "1"})
+	}
 	return nil
 }
 
@@ -600,12 +647,8 @@ func t3CodexSync(path, gw string) error {
 		if !edit.HasJSON(path, t3Instance) || t3Stashed(t3CodexOffered) {
 			return nil
 		}
-		return t3CodexPut(path, gw)
 	}
-	if err := t3CodexCatalogPut(path); err != nil {
-		return err
-	}
-	return syncJSON(path, t3CodexInstance, func() any { return t3CodexMerged(path, gw) })
+	return t3CodexPut(path, gw)
 }
 
 // t3CodexOff says when magpie's Codex instance no longer reaches the

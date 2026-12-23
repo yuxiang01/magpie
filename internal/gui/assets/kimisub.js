@@ -30,10 +30,25 @@ const AGY_SUB_UNSET = "Antigravity CLI's subagents and swarm workers ask for its
 window.subEffSaid = (a, f, opt) => kindOf(a) == "pi"
   ? t("{label}: {value}", { label: t(SUB_EFFORT), value: effortName(opt) }) + "\n" + t(opt.value ? PI_SUB_SET : PI_SUB_UNSET)
   : subEffortTitle(a, { ...f, value: opt.value }, opt);
-window.kimiSubLine = function (a, line, fieldBtn) {
+// T3 follows agy's lead model independently of the CLI subagent pick.
+window.kimiSubLine = function (a, { kv, line, fieldBtn }) {
   const agy = kindOf(a) == "agy", pi = agy || kindOf(a) == "pi";
-  const same = agy ? AGY_OWN : "same as model";
   const sub = a.fields.find((f) => pi ? f.key == "subagent" : f.label === SUB_MODEL);
+  if (!agy || sub && (sub.options.length || sub.value)) kv(t("Subagents"), subagentLine(a, sub, { agy, pi, line, fieldBtn }));
+  if (!agy) return;
+  const t3 = a.fields.find((f) => f.key === "t3sync" && (f.options.length || f.value));
+  if (!t3) return;
+  const row = agSwitchLine("ag-t3sync", t3.value === "on", t("Sync to T3 Code"),
+    t("Writes magpie · Antigravity in T3 Code and sets its default model to the model picked here, routing the same provider's Gemini models through magpie."), async (on) => {
+      state = await api("set", { agent: a.id, field: t3.key, value: on ? "on" : "" });
+      status(t(on ? "T3 Code synced to {agent}" : "T3 Code sync turned off for {agent}", { agent: a.name }), "ok");
+    });
+  row.querySelector("button").dataset.key = t3.key;
+  kv("T3 Code", row);
+};
+
+function subagentLine(a, sub, { agy, pi, line, fieldBtn }) {
+  const same = agy ? AGY_OWN : "same as model";
   const eff = a.fields.find((f) => f.label === SUB_EFFORT);
   // Pi's level holds on any model; Kimi Code's only beside a subagent model
   const off = !pi && !sub.value;
@@ -64,7 +79,7 @@ window.kimiSubLine = function (a, line, fieldBtn) {
   }
   if (!pi) l.append(kimiTag(kimiPoolButton(a), POOL_TAG));
   return l;
-};
+}
 
 // kimiPoolButton: the other models Kimi Code's lead may start a subagent
 // on, ticked in one menu; the subagent model stays among them

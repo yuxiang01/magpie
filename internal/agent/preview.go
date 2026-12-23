@@ -18,13 +18,14 @@ import (
 
 	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 )
 
 // Before an agent is disconnected the user is shown what changes in its
-// files, line by line (the owner's 断开 design: 删除、改回、保留), not a
+// files, line by line (removed, restored or kept), not a
 // sentence about it. What Disconnect does depends on the stash, the record
 // and each agent's own unwiring, so rather than a second account of it that
 // could say otherwise, magpie runs Disconnect itself on a copy: the agent's
@@ -166,6 +167,18 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 	if !ok || !ok2 {
 		return nil, errors.New("the agent's files are outside home")
 	}
+	var t3Path, t3Rel string
+	if a.agyT3 != nil {
+		t3Path = a.agyT3.path
+	} else if a.ID == "t3code" {
+		t3Path = a.Path
+	}
+	if t3Path != "" {
+		t3Rel, ok = rel(t3Path)
+		if !ok || !t3PreviewInside(home, t3Path) {
+			return nil, errors.New("the agent's files are outside home")
+		}
+	}
 	sweepPreviews()
 	tmp, err := os.MkdirTemp("", "magpie-preview-")
 	if err != nil {
@@ -177,6 +190,14 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 	before := map[string][]byte{}
 	if err := copyTop(dir, filepath.Join(tmp, dirRel), before, false); err != nil {
 		return nil, err
+	}
+	// Both agy adapters disconnect T3 outside the launch file's folder.
+	var t3Copy string
+	if a.agyT3 != nil {
+		t3Copy = filepath.Join(tmp, t3Rel)
+		if err := copyPreviewFile(t3Path, t3Copy, before); err != nil {
+			return nil, err
+		}
 	}
 	// magpie's: its files copied (the stash, the record, the providers),
 	// its folders (plugins) only read, so linked
@@ -229,7 +250,19 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 			}
 		}
 	}
-	shown := func(name string) string { return "~/" + filepath.ToSlash(filepath.Join(dirRel, name)) }
+	if t3Copy != "" {
+		if b, err := os.ReadFile(t3Copy); err == nil {
+			after[t3Path] = b
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	shown := func(name string) string {
+		if filepath.IsAbs(name) {
+			return name
+		}
+		return "~/" + filepath.ToSlash(filepath.Join(dirRel, name))
+	}
 	// the agent's own file first, then the others by name
 	names := []string{filepath.Base(a.Path)}
 	for n := range before {
@@ -246,18 +279,107 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 	for _, n := range names {
 		was, had := before[n]
 		now, has := after[n]
+		if had && has && bytes.Equal(was, now) {
+			continue
+		}
+		if n == t3Path || a.ID == "t3code" && n == filepath.Base(a.Path) {
+			was, now = sanitizeT3Preview(was), sanitizeT3Preview(now)
+		}
 		switch {
 		case had && !has:
 			changes = append(changes, FileChange{Path: shown(n), Removed: true})
 		case !had && has:
 			changes = append(changes, FileChange{Path: shown(n), Created: true, Lines: diffLines("", string(now))})
-		case had && has && !bytes.Equal(was, now):
+		case had && has:
 			if l := diffLines(string(was), string(now)); len(l) > 0 {
 				changes = append(changes, FileChange{Path: shown(n), Lines: l})
 			}
 		}
 	}
 	return changes, nil
+}
+
+// RealPath follows Windows junctions too, even for a missing file's parent.
+func t3PreviewInside(home, path string) bool {
+	root, err := proc.RealPath(home)
+	if err != nil {
+		return false
+	}
+	for path != home {
+		_, err := os.Lstat(path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if path == filepath.Dir(path) {
+			return false
+		}
+		path = filepath.Dir(path)
+	}
+	target, err := proc.RealPath(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// Environment values can be sensitive even when their key is just "value".
+func sanitizeT3Preview(raw []byte) []byte {
+	raw = edit.TrimBOM(raw)
+	var data any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if !json.Valid(raw) || decoder.Decode(&data) != nil {
+		return []byte(maskedValue)
+	}
+	data = redactT3(data, false)
+	out, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return []byte(maskedValue)
+	}
+	return out
+}
+
+// Credentials and launch arguments can contain nested objects or arrays.
+func redactT3(value any, sensitive bool) any {
+	switch v := value.(type) {
+	case string:
+		if sensitive && v != "" {
+			return maskedValue
+		}
+	case json.Number:
+		if sensitive {
+			return maskedValue
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = redactT3(item, sensitive)
+		}
+	case map[string]any:
+		name, _ := v["name"].(string)
+		secretValue := v["sensitive"] == true || t3SecretKey.MatchString(name)
+		for key, item := range v {
+			mask := sensitive || t3SecretKey.MatchString(key) || secretValue && strings.EqualFold(key, "value")
+			v[key] = redactT3(item, mask)
+		}
+	}
+	return value
+}
+
+// Make the directory before copyTop links any read-only config folders.
+func copyPreviewFile(path, dest string, before map[string][]byte) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	before[path] = b
+	return os.WriteFile(dest, b, 0o600)
 }
 
 // previewStale is how old a sandbox in the temporary dir must be for the
@@ -408,19 +530,29 @@ func notConfig(name string) bool {
 // previewEnv is this process's environment with home, and the folders under
 // it, moved to the copy.
 func previewEnv(home, tmp string) []string {
+	envKey := func(k string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
 	moved := map[string]bool{"HOME": true, "USERPROFILE": true, "XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true, "APPDATA": true, "LOCALAPPDATA": true}
 	for _, k := range agentenv.Vars {
-		moved[k] = true
+		moved[envKey(k)] = true
 	}
 	var out []string
 	for _, kv := range os.Environ() {
 		k, v, _ := strings.Cut(kv, "=")
+		k = envKey(k)
 		if !moved[k] {
 			out = append(out, kv)
 			continue
 		}
 		if k == "HOME" || k == "USERPROFILE" {
 			continue
+		}
+		if k == "T3CODE_HOME" {
+			v = t3Base(home) // T3 also accepts a leading tilde.
 		}
 		// a folder under home is the same one under the copy's; one
 		// elsewhere isn't copied, so it is left out
@@ -624,6 +756,11 @@ func indent(l string) string { return l[:len(l)-len(strings.TrimLeft(l, " \t"))]
 
 var secretKey = lazyre.New(`(?i)(key|token|secret|password|auth)`)
 
+// Claude and Codex embed gateway credentials in launchArgs too.
+var t3SecretKey = lazyre.New(`(?i)(key|token|secret|password|auth|cookie|credential|passphrase|launchArgs)`)
+
+const maskedValue = "••••"
+
 // mask hides the value of a line whose key reads as a secret's; magpie's
 // own token, which is no secret, stays.
 func mask(l string) string {
@@ -641,5 +778,5 @@ func mask(l string) string {
 	if bare == "" || bare == "magpie" || strings.HasPrefix(bare, "{") || strings.HasPrefix(bare, "$") {
 		return l
 	}
-	return l[:m[1]] + " ••••"
+	return l[:m[1]] + " " + maskedValue
 }

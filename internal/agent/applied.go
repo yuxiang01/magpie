@@ -556,6 +556,10 @@ func (a *Agent) Reapply() error {
 		// left out, Reconnect set the tiers again and never the gateway
 		// Check found off (dumplings on Discord)
 		if v := vals[f.Key]; v != "" && !f.owns(v) && (d != nil && f.Key == d.Field || v == magpieID || magpieValue(a, f, v, vals)) {
+			// The picker hides agy's :level. Replay the full launch model.
+			if a.agyT3 != nil && f.Key == "model" {
+				v = a.agyT3.model()
+			}
 			if err := a.Apply(f.Key, v); err != nil {
 				return err
 			}
@@ -608,6 +612,11 @@ func (a *Agent) forgetSetUp() {
 func (a *Agent) setUp() bool {
 	if !a.offSeen && a.Disconnected() {
 		return false
+	}
+	// A migrated agy can predate applied.json. Its plugin stash and active
+	// T3 route identify the wiring that Disconnect must undo.
+	if a.agyT3 != nil && a.Plugin != "" && provider.AgyT3Sync() && stashShared()["plugin:"+a.ID+":"+a.Path] != "" {
+		return true
 	}
 	if stashShared()[a.ID+".connect.was"] != "" {
 		return true
@@ -1002,7 +1011,13 @@ func (a *Agent) Disconnect() (err error) {
 		}
 		return a.Native.Execute(plan)
 	}
-	if !a.Wired() {
+	// An explicit retry can finish side wiring after a failed Unwire.
+	// Keep the switch-off visible to background sync and respect hand wiring.
+	check := *a
+	if a.Unwire != nil && a.Beside != nil && a.Disconnected() {
+		check.offSeen = a.Beside()
+	}
+	if !check.Wired() {
 		// nothing of magpie's in its config, but what magpie remembers
 		// setting would still show it changed outside magpie, among those
 		// connected: that goes, as at the end of a Disconnect (Alex on

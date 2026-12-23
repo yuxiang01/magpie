@@ -18,14 +18,14 @@ import (
 // Rewire sets each of them again, which writes the URL it has now.
 
 // OnGateway are the agents connected to magpie whose configs reach the
-// gateway at its address now: none of their wiring is off.
+// gateway at its address now. A rotated T3 key still needs Rekey.
 func OnGateway() []*Agent {
 	var out []*Agent
 	for _, a := range All() {
 		if len(a.Fields) == 0 || !a.Wired() {
 			continue
 		}
-		if d := a.Drift(); d != nil && d.Kind == "unwired" {
+		if d := a.Drift(); d != nil && d.Kind == "unwired" && !a.agyT3.canRekey() {
 			continue // taken off magpie before: the user's to set again
 		}
 		out = append(out, a)
@@ -65,7 +65,11 @@ func Rewire(as []*Agent) (moved []string, err error) {
 func Rekey(as []*Agent) (moved []string, err error) {
 	var away []*Agent
 	for _, a := range as {
-		if a.Gateway != nil && (onAnotherMachine(a.Gateway()) || a.ID == "claude-desktop" && settings.Shared().DesktopGateway != "") {
+		gw := gateway.URL()
+		if a.Gateway != nil {
+			gw = a.Gateway()
+		}
+		if onAnotherMachine(gw) || a.Gateway != nil && a.ID == "claude-desktop" && settings.Shared().DesktopGateway != "" {
 			away = append(away, a)
 		}
 	}
@@ -114,20 +118,22 @@ func RekeyHere(as []*Agent) (moved []string, err error) {
 // magpie, and says the names of those it set and what one failed with.
 func setAgain(as []*Agent) (moved []string, errs []error) {
 	for _, a := range as {
+		// Local agy refreshes its gateway without replaying any picker fields.
+		if a.agyT3 != nil {
+			if err := a.Sync(); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", a.Name, err))
+				continue
+			}
+			moved = append(moved, a.Name)
+			continue
+		}
 		// set again on the old URL, an agent reads as not routed through
 		// magpie yet, and its set notes the old URL, magpie's token and
 		// model as what it had before magpie: what it really had is kept,
 		// for switching it off to put back
 		was := stashLoad()
 		e := reset(a)
-		// the address magpie wrote follows it (wiredAt), and the key it
-		// sealed where it can't be read back (sealedKey)
-		for k, v := range stashLoad() {
-			if strings.HasSuffix(k, wiredAt) || strings.HasSuffix(k, sealedKey) {
-				was[k] = v
-			}
-		}
-		stashPut(was)
+		e = errors.Join(e, stashPut(was))
 		if e != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", a.Name, e))
 			continue
@@ -170,9 +176,19 @@ func reset(a *Agent) error {
 // into an agent's config, which a move of the gateway updates.
 const wiredAt = ".wired_at"
 
-// stashPut writes the stash as m has it.
-func stashPut(m map[string]string) {
+// Keep the current T3 default, including its removal, across any agent's reset.
+func stashPut(m map[string]string) error {
 	stashMu.Lock()
 	defer stashMu.Unlock()
-	stashWrite(m)
+	current, err := stashLoadChecked()
+	if err != nil {
+		return err
+	}
+	delete(m, t3AgyDefault)
+	for k, v := range current {
+		if k == t3AgyDefault || strings.HasSuffix(k, wiredAt) || strings.HasSuffix(k, sealedKey) {
+			m[k] = v
+		}
+	}
+	return stashWrite(m)
 }

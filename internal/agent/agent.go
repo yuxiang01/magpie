@@ -511,6 +511,8 @@ type Agent struct {
 	// can't be opened: a link the distro couldn't resolve (distro.open)
 	unreached      error
 	claudeSettings *ClaudeSettings
+	// Local agy adapters share T3's gateway and keep the launch model's level.
+	agyT3 *agyT3Link
 	// move, when set, points the agent's config at to where it names the
 	// gateway at from: an address of WSL's that changed (#1013).
 	move func(from, to string) error

@@ -402,6 +402,7 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 	id := d.ID
 	home := at.home
 	distro := at.sys != nil
+	agyPlugin := movesTo("agy", p)
 	ppath := func(s string) string { return pluggedPath(home, s) }
 	if distro {
 		ppath = func(s string) string { return at.open(pluggedPathEnv(home, s, func(string) string { return "" })) }
@@ -585,6 +586,23 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 		if err != nil {
 			return fmt.Errorf("%s: %w", plugin.Name(p.Spec), err)
 		}
+		// agent-agy lists only base models. Keep the selected level launchable
+		// on every sync, including a handover from the built-in.
+		if agyPlugin {
+			launch := d.Prefix + ref
+			if base := agyLevelOf(launch); base != launch {
+				custom, ok := out[agyModels].(json.RawMessage)
+				if !ok {
+					return fmt.Errorf("%s: missing %s", plugin.Name(p.Spec), agyModels)
+				}
+				entry := agyCustomModel(catalog.Model{ID: strings.TrimPrefix(base, d.Prefix)}, launch[len(base)+1:])
+				updated, err := edit.PatchJSON(custom, []edit.KV{{Path: gjson.Escape(launch), Value: entry}}, nil)
+				if err != nil {
+					return err
+				}
+				out[agyModels] = json.RawMessage(updated)
+			}
+		}
 		for k := range out {
 			if keep.mine(f, k) {
 				delete(out, k)
@@ -761,7 +779,13 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 			Key: "model", Label: "model",
 			Get: get,
 			Set: func(v string) error {
-				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
+				// A level belongs to agy's launch key, not the catalog reference.
+				ref, prefixed := strings.CutPrefix(v, magpieID+"/")
+				catalogRef := ref
+				if agyPlugin {
+					catalogRef = strings.TrimPrefix(agyLevelOf(v), magpieID+"/")
+				}
+				if prefixed && isMagpie(catalogRef) {
 					if err := wire(ref); err != nil {
 						return err
 					}
@@ -892,7 +916,7 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 	if d.Effort {
 		a.Fields = append(a.Fields, effortField(id, func() bool { return !at.cold && strings.HasPrefix(get(), magpieID+"/") }))
 	}
-	if movesTo("agy", p) {
+	if agyPlugin {
 		// the built-in's subagent model, which is magpie's setting and
 		// the gateway's pick, not the plugin's: its agy names its own
 		// Gemini models for subagents and swarm workers as the built-in's
@@ -902,7 +926,27 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 		a.ThroughApp = agyThroughApp(at)
 	}
 	a.Fields = append(a.Fields, keep.fields(a.Fields)...)
-	return atomic(a, paths...)
+	atomic(a, paths...)
+	// Finish plugin migration and wiring before committing T3's settings.
+	if agyPlugin && !distro {
+		legacy, stashModel, stashProvider := agyLegacy(at)
+		if !slices.Contains(paths, legacy) {
+			paths = append(paths, legacy)
+		}
+		link := agyT3Link{
+			path: agyT3Path(home), model: get, gw: at.gw,
+			files: paths, stashKeys: []string{key, stashModel, stashProvider},
+			// Reading through get would hand the restored files over again.
+			shell: func() {
+				if l != nil && !at.cold {
+					model, _ := f.get(d.Model)
+					lsh.set(usesMagpie(model))
+				}
+			},
+		}
+		link.attach(a)
+	}
+	return a
 }
 
 // settingsKept are a plugin agent's own settings (agentplug.Setting),

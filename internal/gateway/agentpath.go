@@ -24,6 +24,14 @@ func AgentURL(gw, id string) string { return strings.TrimRight(gw, "/") + AgentP
 // agentPathCtx holds the agent a request's path named (takeAgentPath).
 type agentPathCtx struct{}
 
+// A shared LAN key leaves the path to distinguish T3 from standalone agy.
+type t3AgyPathCtx struct{}
+
+func fromT3AgyPath(r *http.Request) bool {
+	fromT3, _ := r.Context().Value(t3AgyPathCtx{}).(bool)
+	return fromT3
+}
+
 // takeAgentPath is r without the AgentPath its path begins with, the agent
 // it names kept for agentOf: /agent/openbot/v1/chat/completions is
 // /v1/chat/completions from OpenBot. A path naming no agent magpie knows is
@@ -34,10 +42,18 @@ func takeAgentPath(r *http.Request) *http.Request {
 		return r
 	}
 	id, rest, _ := strings.Cut(rest, "/")
-	if id == "" || !usage.IsAgent(id) {
+	ctx := r.Context()
+	var agent string
+	switch {
+	case id == T3AgyKey:
+		agent = "agy"
+		ctx = context.WithValue(ctx, t3AgyPathCtx{}, true)
+	case id != "" && usage.IsAgent(id):
+		agent = usage.AgentOf(id)
+	default:
 		return r
 	}
-	r2 := r.Clone(context.WithValue(r.Context(), agentPathCtx{}, usage.AgentOf(id)))
+	r2 := r.Clone(context.WithValue(ctx, agentPathCtx{}, agent))
 	r2.URL.Path = "/" + rest
 	if raw := r2.URL.RawPath; raw != "" {
 		if rawRest, ok := strings.CutPrefix(raw, AgentPath+id); ok {

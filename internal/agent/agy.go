@@ -271,12 +271,24 @@ func agyThroughApp(at place) func() string {
 }
 
 func agyIn(at place) *Agent {
+	return agyAdapter(at, at.sys == nil)
+}
+
+// A plugin rollback needs the same originals that migrate consumes.
+func agyLegacy(at place) (path, model, providerKey string) {
+	dir := at.open(filepath.Join(at.home, ".gemini", "antigravity-cli"))
+	path = filepath.Join(dir, "settings.json")
+	return path, "agy:" + path + ":model", "agy:" + path + ":modelProvider"
+}
+
+// A plugin handover migrates only the launch files. The plugin syncs T3.
+func agyAdapter(at place, withT3 bool) *Agent {
 	home := at.home
-	dir := at.open(filepath.Join(home, ".gemini", "antigravity-cli"))
-	path := filepath.Join(dir, "settings.json")
+	path, stashModel, stashProvider := agyLegacy(at)
+	dir := filepath.Dir(path)
 	over := filepath.Join(dir, agyOverride)
 	settingsModel, overModel := jsonGet(path, "model"), jsonGet(over, "model")
-	provider := jsonGet(over, "modelProvider")
+	overProvider := jsonGet(over, "modelProvider")
 	// the model is magpie's while its own file names one; a settings.json
 	// still wired by an older magpie says so too, until migrate moves it.
 	// It is the custom model's key, a level's (agyLevelKey) too.
@@ -286,7 +298,6 @@ func agyIn(at place) *Agent {
 		}
 		return settingsModel()
 	}
-	stashModel, stashProvider := "agy:"+path+":model", "agy:"+path+":modelProvider"
 	// put sets key to v, or takes it out for ""
 	put := func(key, v string) error {
 		if v == "" {
@@ -390,7 +401,8 @@ func agyIn(at place) *Agent {
 		}
 		return agyLaunchAt(gw(), key(), strings.TrimRight(filepath.ToSlash(home), "/")+"/.gemini/antigravity-cli/"+agyOverride, model, false)
 	}
-	return &Agent{
+	onMagpie := func() bool { return !at.cold && usesMagpie(get()) }
+	a := &Agent{
 		ID: "agy", Name: "Antigravity CLI", Icon: "antigravity-color", Aliases: []string{"antigravity-cli"}, Spelled: prefixed, NoNames: true,
 		Bin: "agy", Dir: dir, Path: path,
 		ThroughApp: agyThroughApp(at),
@@ -454,7 +466,7 @@ func agyIn(at place) *Agent {
 			if _, ok := agyCustom(over)[v]; !ok {
 				return "Antigravity CLI's custom model " + v + " (" + agyOverride + ") is gone, so it no longer reaches magpie"
 			}
-			if p := provider(); p != "gemini" {
+			if p := overProvider(); p != "gemini" {
 				return "Antigravity CLI's modelProvider (" + agyOverride + ") is " + orDefault(p) + ", not gemini, so it asks Google directly"
 			}
 			// a distro's function names the gateway's address: one WSL
@@ -518,8 +530,17 @@ func agyIn(at place) *Agent {
 				}
 				return withVia(group("Antigravity CLI", own), "agy", magpieID+"/")
 			},
-		}, agyEffortField(func() bool { return !at.cold && usesMagpie(get()) }), agySubagentField(func() bool { return !at.cold && usesMagpie(get()) })}, agyFastTools(at)...),
+		}, effortField("agy", onMagpie), agySubagentField(onMagpie)}, agyFastTools(at)...),
 	}
+	if withT3 {
+		link := agyT3Link{
+			path: agyT3Path(home), model: get, gw: gw,
+			files: []string{over, path}, stashKeys: []string{stashModel, stashProvider},
+			shell: func() { shell(usesMagpie(get())) },
+		}
+		link.attach(a)
+	}
+	return a
 }
 
 // agyCustomModel is m as a custom model of agy's, at thinking level (""
@@ -595,7 +616,7 @@ func agyFastTools(at place) []Field {
 // alone, a model of high and max (DeepSeek V4, GLM-5.3) had no level to
 // pick in agy's /model (Neo on Discord). An older agy ignores the level
 // it doesn't take and asks the model's own (thinkingBudget -1).
-var agyLevelNames = []string{"low", "medium", "high", "xhigh", "max"}
+var agyLevelNames = provider.AgyLevelNames
 
 // agyLevels are the levels of efforts agy's custom models can ask, weakest
 // first: none unless two or more, as one is no choice.
@@ -663,9 +684,6 @@ func agySubagentField(on func() bool) Field {
 		},
 	}
 }
-
-// agyEffortField is effortField for agy.
-func agyEffortField(on func() bool) Field { return effortField("agy", on) }
 
 // effortField is how hard agy's models reason, picked in its row. agy
 // 1.5 has --effort (low, medium, high) and /effort for one session only;

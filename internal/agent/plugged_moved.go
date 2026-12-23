@@ -97,7 +97,7 @@ func agyHandover(at place, f pluggedFile) (pluggedStash, bool) {
 	if filepath.Base(f.path) != agyOverride {
 		return pluggedStash{}, false
 	}
-	b := agyIn(at)
+	b := agyAdapter(at, false)
 	if usesMagpie(jsonGet(b.Path, "model")()) {
 		if err := b.Sync(); err != nil {
 			return pluggedStash{}, false
